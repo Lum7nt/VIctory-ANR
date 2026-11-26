@@ -65,7 +65,7 @@ systems.
 | `VICTORY_FRAME_INTERVAL_MS=16.667` | Lets the title go above 30 fps (menus and videos reach 60; the game's clock stays right) |
 | `VICTORY_AMBIENT_SETTLE` | How fast light settles after walking indoors (on by default, `250,3`; `0` turns it off) |
 | `VICTORY_TEXTURE_STORE=1` | Converted textures kept between runs (about 8 ms a frame for now: off) |
-| `VICTORY_ANR_FG=1` | Experimental frame generation via user-supplied ANR `nvngx_dlssg.dll` (`[paths].anr_fg_dll` in `victory.toml`, overridden by `VICTORY_ANR_FG_DLL`; `VICTORY_ANR_FG_SHOW=0` measures GPU cost only) |
+| `VICTORY_ANR_FG=1` | Frame generation via user-supplied ANR `nvngx_dlssg.dll` (`[paths].anr_fg_dll` in `victory.toml`, overridden by `VICTORY_ANR_FG_DLL`; `VICTORY_ANR_FG_SHOW=0` measures GPU cost only; `VICTORY_ANR_FG_PACE=0` disables half-interval async pacing; `VICTORY_ANR_FG_MULTIPLIER=2..4` sets multiplier; `VICTORY_ANR_FG_HDR=1` forces HDR; `VICTORY_ANR_FG_MVECS`/`VICTORY_ANR_FG_DEPTH` override auto-captured `<shader>@<slot>,<dword>`; `VICTORY_ANR_FG_MVEC_SCALE=x,y` tunes motion scale; `VICTORY_ANR_PROBE=1` logs candidate temporal/motion bindings) |
 
 What is known to be wrong:
 

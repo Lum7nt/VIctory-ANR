@@ -9072,11 +9072,11 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
-struct Presenter {
-    swap_chain: IDXGISwapChain3,
-    width: u32,
-    height: u32,
-    format: DXGI_FORMAT,
+pub(crate) struct Presenter {
+    pub(crate) swap_chain: IDXGISwapChain3,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) format: DXGI_FORMAT,
     copy: HostList,
     /// With presents sent ahead ([`late_free_present`]): a list for each
     /// present in the air, and the submission it last flew as (it is used
@@ -9234,6 +9234,9 @@ impl Meter {
             crate::shadow::exact_line(frames);
             crate::descriptor::sync_line(frames);
             late_line(frames);
+            if let Some(s) = crate::anr_fg::status_summary() {
+                tracing::info!("{s}");
+            }
             crate::queue::behind_line(frames);
             card_clock_line(frames, ms);
             upq::line(frames);
@@ -9507,6 +9510,10 @@ mod present_status_tests {
 }
 
 impl Host {
+    pub(crate) fn lock_presenter(&self) -> Option<std::sync::MutexGuard<'_, Option<Presenter>>> {
+        Some(self.presenter.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     /// Shows `texture`, which is in `state` (a host state) and stays in it,
     /// as frame `frame` (saved if captures are on). `None` if nothing was
     /// shown; else, in diagnostics builds, whether the frame was black.
@@ -9546,6 +9553,7 @@ impl Host {
             format
         };
         let (width, height) = (desc.Width as u32, desc.Height);
+        crate::anr_fg::flush_paced_real(self);
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
@@ -9613,15 +9621,31 @@ impl Host {
             }
         }
         let state = D3D12_RESOURCE_STATES(state_u32 as i32);
-        crate::anr_fg::present_before(
-            self,
-            &p.swap_chain,
+        #[cfg(feature = "diagnostics")]
+        let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
+        #[cfg(not(feature = "diagnostics"))]
+        let read_now = false;
+        let scene_format = planes.map_or(format, |(_, _, base_fmt, _)| base_fmt);
+        let fg_outcome = crate::anr_fg::present_before(crate::anr_fg::PresentArgs {
+            host: self,
+            swap_chain: &p.swap_chain,
+            composer: p.composer.as_mut(),
             texture,
-            state_u32,
-            (width, height),
-            format,
+            state: state_u32,
+            overlay: planes,
+            size: (width, height),
+            scene_format,
+            swap_format: format,
             frame,
-        );
+            can_pace: !read_now,
+        });
+        let pace_due = match fg_outcome {
+            crate::anr_fg::FgOutcome::Presented { pace_due } => pace_due,
+            crate::anr_fg::FgOutcome::Normal => None,
+        };
+        let mut staged_real = pace_due.and_then(|_| {
+            crate::anr_fg::acquire_staged_real(self, width, height, format)
+        });
         // SAFETY: our swap chain, list and live source texture(s).
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -9631,10 +9655,6 @@ impl Host {
             // Sent ahead ([`late_free_present`]) unless the frame is to be
             // read back at once (a saved or listed frame): then a list of
             // its own, one whose last flight has finished or a new one.
-            #[cfg(feature = "diagnostics")]
-            let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
-            #[cfg(not(feature = "diagnostics"))]
-            let read_now = false;
             let slot = if late_free_present() && !read_now {
                 let finished = FINISHED.load(Ordering::Acquire);
                 p.ahead.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
@@ -9761,7 +9781,37 @@ impl Host {
             p.panel.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
-            if composed {
+            if let Some(ref st) = staged_real {
+                copy.keep(st);
+                let mut post = Vec::with_capacity(4);
+                if !composed && state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                    post.push(transition(texture, D3D12_RESOURCE_STATE_COPY_SOURCE, state));
+                }
+                post.push(transition(
+                    &back,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                ));
+                post.push(transition(
+                    st,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                ));
+                list.ResourceBarrier(&post);
+                list.CopyResource(st, &back);
+                list.ResourceBarrier(&[
+                    transition(
+                        st,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_COMMON,
+                    ),
+                    transition(
+                        &back,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        D3D12_RESOURCE_STATE_PRESENT,
+                    ),
+                ]);
+            } else if composed {
                 list.ResourceBarrier(&[transition(
                     &back,
                     D3D12_RESOURCE_STATE_COPY_DEST,
@@ -9804,7 +9854,12 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             let mut showing = crate::timeline::span("the host's Present");
-            let status = p.swap_chain.Present(0, DXGI_PRESENT(0));
+            let deferred = staged_real.take();
+            let status = if deferred.is_some() {
+                windows::Win32::Foundation::S_OK
+            } else {
+                p.swap_chain.Present(0, DXGI_PRESENT(0))
+            };
             showing.next("the frame meter");
             #[cfg(feature = "diagnostics")]
             if status == windows::Win32::Foundation::S_OK {
@@ -9812,6 +9867,10 @@ impl Host {
             }
             let presented = p.meter.record_present(p.hwnd, status);
             showing.end();
+            if let (Some(st), Some(due)) = (deferred, pace_due) {
+                drop(presenter);
+                crate::anr_fg::schedule_paced_real(self, st, width, height, format, due);
+            }
             if !presented { return None; }
             #[cfg(feature = "diagnostics")]
         let black = probe.is_some_and(|b| crate::capture::black(&b));

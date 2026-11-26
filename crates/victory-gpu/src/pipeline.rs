@@ -67,6 +67,9 @@ pub(crate) struct Shader {
     /// Its part in the light probe (`crate::lightprobe`).
     #[cfg(windows)]
     pub(crate) probe: Option<crate::lightprobe::Role>,
+    /// Its role in ANR frame generation (`crate::anr_fg`).
+    #[cfg(windows)]
+    pub(crate) anr: Option<crate::anr_fg::ShaderRole>,
     #[cfg(windows)]
     translated: OnceLock<Option<Translated>>,
 }
@@ -121,6 +124,8 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 ambient: (stage == "compute").then(|| crate::ambient::role(bytes)).flatten(),
                 #[cfg(windows)]
                 probe: crate::lightprobe::on().then(|| crate::lightprobe::role(bytes)).flatten(),
+                #[cfg(windows)]
+                anr: crate::anr_fg::shader_role(bytes),
                 #[cfg(windows)]
                 translated: OnceLock::new(),
             })

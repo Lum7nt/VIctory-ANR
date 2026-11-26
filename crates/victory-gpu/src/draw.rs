@@ -2875,6 +2875,9 @@ impl State {
         if p.stages.first().is_some_and(|s| s.shader.probe.is_some()) {
             self.light_probe(list, p, true);
         }
+        if crate::anr_fg::capture_active() {
+            self.anr_capture(list, p, true);
+        }
     }
 
     /// The stand-in for the indirect light after a dispatch of `p`
@@ -3000,6 +3003,100 @@ impl State {
         if done {
             self.host_pipeline = 0;
             self.host_roots[1] = 0;
+        }
+    }
+
+    /// Resolves a table descriptor entry to its console handle, host resource, and description.
+    fn table_host_resource(
+        &self,
+        t: &crate::pipeline::Translated,
+        compute: bool,
+        kind: ResourceType,
+        (slot, offset): (u8, u32),
+    ) -> Option<(usize, &ID3D12Resource, D3D12_RESOURCE_DESC)> {
+        t.used.iter().find(|u| {
+            u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset)
+        })?;
+        let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(slot)) else {
+            return None;
+        };
+        let resource = match crate::descriptor::view(table + u64::from(offset) * 4)? {
+            View::Shader(r, _) | View::Unordered(r, ..) => r,
+            _ => return None,
+        };
+        let host = crate::resource::host_resource(resource as This)?;
+        // SAFETY: a live resource.
+        let desc = unsafe { host.GetDesc() };
+        Some((resource, host, desc))
+    }
+
+    /// Captures scene depth and motion vectors for ANR frame generation (`crate::anr_fg`).
+    fn anr_capture(&self, list: &HostList, p: &HostPipeline, compute: bool) {
+        if compute
+            && p.stages.first().and_then(|s| s.shader.ambient) == Some(crate::ambient::Role::Resolve)
+            && let Some(t) = p.stages.first().map(|s| s.translated())
+            && let Some((res, host, desc)) =
+                self.table_host_resource(t, true, ResourceType::Srv, crate::ambient::DEPTH)
+        {
+            crate::anr_fg::capture_depth(
+                list,
+                res,
+                host,
+                &desc,
+                "CS_ScreenProbes_TemporalResolve",
+            );
+        }
+
+        for stage in &p.stages {
+            let Some(ref role) = stage.shader.anr else {
+                continue;
+            };
+            let t = stage.translated();
+            for u in &t.used {
+                if u.root != RootType::Table
+                    || !matches!(u.kind, ResourceType::Srv | ResourceType::Uav)
+                {
+                    continue;
+                }
+                let Some((res, host, desc)) =
+                    self.table_host_resource(t, compute, u.kind, (u.slot, u.table_offset_dwords))
+                else {
+                    continue;
+                };
+                crate::anr_fg::log_probe_binding(
+                    &role.name,
+                    u.kind == ResourceType::Uav,
+                    u.slot,
+                    u.table_offset_dwords,
+                    &desc,
+                );
+                if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Width < 640 {
+                    continue;
+                }
+                let match_depth = crate::anr_fg::matches_depth_override(
+                    &role.name,
+                    u.slot,
+                    u.table_offset_dwords,
+                );
+                let backup_depth = match_depth.is_none()
+                    && role.temporal_hint
+                    && crate::anr_fg::is_depth_format(desc.Format.0)
+                    && !crate::anr_fg::has_depth_this_epoch();
+                if match_depth == Some(true) || backup_depth {
+                    crate::anr_fg::capture_depth(list, res, host, &desc, &role.name);
+                }
+                let match_mvec = crate::anr_fg::matches_mvec_override(
+                    &role.name,
+                    u.slot,
+                    u.table_offset_dwords,
+                );
+                let auto_mvec = match_mvec.is_none()
+                    && role.temporal_hint
+                    && crate::anr_fg::is_mvec_format(desc.Format.0);
+                if match_mvec == Some(true) || auto_mvec {
+                    crate::anr_fg::capture_mvecs(list, res, host, &desc, &role.name);
+                }
+            }
         }
     }
 
@@ -3900,6 +3997,12 @@ impl State {
             && p.stages.iter().any(|s| s.shader.probe.is_some())
         {
             self.light_probe(list, p, false);
+        }
+        if crate::anr_fg::capture_active()
+            && let Some(p) = p
+            && p.stages.iter().any(|s| s.shader.anr.is_some())
+        {
+            self.anr_capture(list, p, false);
         }
     }
 
