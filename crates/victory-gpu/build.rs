@@ -42,4 +42,31 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-env=VICTORY_TRANSLATOR={}", hash.finalize().to_hex());
+    let git = |args: &[&str]| {
+        std::process::Command::new("git").args(args).output().ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let env = |name: &str| std::env::var(name).ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+    let owner_repo = |url: &str| {
+        let rest = url.trim().split_once("://").map_or(url.trim(), |(_, rest)| rest);
+        let rest = match rest.split_once('@') { Some((who, after)) if !who.contains('/') => after, _ => rest };
+        let path = rest.replace(':', "/");
+        let mut parts = path.trim_end_matches('/').trim_end_matches(".git").rsplit('/');
+        Some(format!("{}/{}", parts.next()?, parts.next()?))
+    };
+    let clean = |value: &str| value.chars().filter(|ch| ch.is_ascii_alphanumeric() || "-_./ ()".contains(*ch)).take(80).collect::<String>();
+    let sha = git(&["rev-parse", "--short", "HEAD"]).or_else(|| env("KLBF_GIT_SHA"));
+    let remote = git(&["remote", "get-url", "origin"]).or_else(|| env("KLBF_GIT_REMOTE"));
+    let (project, source) = match (remote.as_deref().and_then(owner_repo), env("KLBF_PROJECT_NAME")) {
+        (Some(project), _) => (clean(&project), "git"),
+        (None, Some(project)) => (clean(&project), "declared"),
+        _ => ("unknown (local build)".to_string(), "none"),
+    };
+    println!("cargo:rustc-env=KLBF_PROJECT={project}");
+    println!("cargo:rustc-env=KLBF_PROJECT_SOURCE={source}");
+    println!("cargo:rustc-env=KLBF_SHA={}", sha.as_deref().map(clean).unwrap_or_else(|| "unknown".into()));
+    for name in ["KLBF_GIT_SHA", "KLBF_GIT_REMOTE", "KLBF_PROJECT_NAME"] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
 }

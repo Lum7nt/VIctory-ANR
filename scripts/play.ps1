@@ -24,9 +24,28 @@ if ($Safe) {
     $settings.VICTORY_UNDER_WIDE = '0'; $settings.VICTORY_LAND_ECHO = '0'
 } else {
     $settings.VICTORY_THIN = '1'; $settings.VICTORY_JOIN_PARTS = '8'; $settings.VICTORY_UPLOAD_AHEAD = '1'
+    # Renderer optimizations measured in the RX 7900 XTX fork. Keep these
+    # opt-in for the project itself; the normal launcher enables them, while
+    # -Safe leaves them off for diagnosis.
+    $settings.VICTORY_PORT_CONSTANTS = '1'; $settings.VICTORY_PORT_DESCRIPTORS = '1'
+    $settings.VICTORY_PORT_CBV = '1'; $settings.VICTORY_PORT_GUARD = '1'
+    $settings.VICTORY_PORT_JOURNAL = '1'
+    # FPS-focused settings documented by the 7900XTX fork: allow up to 60 Hz
+    # pacing and render at 1080p to reduce GPU work. Pass -More to override.
+    $settings.VICTORY_FRAME_INTERVAL_MS = '16.667'
+    $settings.VICTORY_OUTPUT = '1920x1080'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
-if ($AnrFgDll) { $settings.VICTORY_ANR_FG = '1'; $settings.VICTORY_ANR_FG_DLL = $AnrFgDll }
+if ($AnrFgDll) {
+    $settings.VICTORY_ANR_FG = '1'; $settings.VICTORY_ANR_FG_DLL = $AnrFgDll
+    # The AMD driver faults in PSO creation with the raw-CBV shader port and
+    # ANR active. Leave every other normal renderer patch enabled. -More can
+    # explicitly override this after the ANR defaults below.
+    if (-not $More.ContainsKey('VICTORY_PORT_CBV')) {
+        $settings.VICTORY_PORT_CBV = '0'
+        Write-Host 'ANR FG: disabling VICTORY_PORT_CBV for AMD pipeline stability; other normal patches stay on.'
+    }
+}
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
 $victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"

@@ -7,6 +7,10 @@
 # Your own dump of the title.     env: VICTORY_GAME_DIR
 game_dir = 'D:\victory-data\game'
 
+# Optional ANR NGX frame-generation DLL. You provide this file; it is not
+# included in this repository. Environment variable VICTORY_ANR_FG_DLL wins.
+anr_fg_dll = 'D:\victory-data\anr\nvngx_dlssg.dll'
+
 # Derived data. Default: %LOCALAPPDATA%\victory\cache.   env: VICTORY_CACHE_DIR
 # cache_dir = 'D:\victory-data\cache'
 

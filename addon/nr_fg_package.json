@@ -1,0 +1,84 @@
+{
+ "product": "ANR FG Beta",
+ "version": "V.B20",
+ "kind": "full",
+ "built_at": "2026-11-19T12:37:48+00:00",
+ "code_revision": "33c0207c24b7862f9d38361a05d67f91917cd7dc",
+ "uncommitted": [],
+ "programs": [
+  "fg-lite-3840x2160-coopmat-nvidia-blackwell-pq10",
+  "fg-lite-3840x2160-coopmat-nvidia-blackwell-scrgb16",
+  "fg-lite-3840x2160-coopmat-nvidia-blackwell-srgb8",
+  "fg-lite-any-coopmat-nvidia-blackwell-pq10",
+  "fg-lite-any-coopmat-nvidia-blackwell-scrgb16",
+  "fg-lite-any-coopmat-nvidia-blackwell-srgb8",
+  "fg-lite-any-coopmat-pq10",
+  "fg-lite-any-coopmat-scrgb16",
+  "fg-lite-any-coopmat-srgb8",
+  "fg-lite-any-dp4a-pq10",
+  "fg-lite-any-dp4a-scrgb16",
+  "fg-lite-any-dp4a-srgb8",
+  "fg-lite-any-packed-pq10",
+  "fg-lite-any-packed-scrgb16",
+  "fg-lite-any-packed-srgb8",
+  "fg-lite-any-portable-linalg-pq10",
+  "fg-lite-any-portable-linalg-scrgb16",
+  "fg-lite-any-portable-linalg-srgb8",
+  "fg-lite-any-portable-pq10",
+  "fg-lite-any-portable-scrgb16",
+  "fg-lite-any-portable-srgb8",
+  "fg-lite-any-portable-xmx-pq10",
+  "fg-lite-any-portable-xmx-srgb8"
+ ],
+ "models": [
+  "model: fn-pc8s1-s0"
+ ],
+ "provider_sha256": "94dc4f10b20d8034d9c1342385a545c60a92de9b6ddea86fd0012c7883a6e0a4",
+ "optiscaler": "stock: upstream d6b02459 with build-only clang fixes, named Apex OptiScaler",
+ "encodings": {
+  "coopmat": [
+   "pq10",
+   "scrgb16",
+   "srgb8"
+  ],
+  "coopmat-nvidia-blackwell": [
+   "pq10",
+   "scrgb16",
+   "srgb8"
+  ],
+  "dp4a": [
+   "pq10",
+   "scrgb16",
+   "srgb8"
+  ],
+  "packed": [
+   "pq10",
+   "scrgb16",
+   "srgb8"
+  ],
+  "portable": [
+   "pq10",
+   "scrgb16",
+   "srgb8"
+  ],
+  "portable-linalg": [
+   "pq10",
+   "scrgb16",
+   "srgb8"
+  ],
+  "portable-xmx": [
+   "pq10",
+   "srgb8"
+  ]
+ },
+ "encodings_small": null,
+ "encodings_missing_allowed": [
+  "portable-xmx:scrgb16"
+ ],
+ "signing": {
+  "key": "apex",
+  "files": {
+   "game/OptiScaler/custom/Apex Neural Rendering FG/dlssg/nvngx_dlssg.dll": "94dc4f10b20d8034d9c1342385a545c60a92de9b6ddea86fd0012c7883a6e0a4"
+  }
+ }
+}

@@ -20,6 +20,12 @@ mod ambient;
 #[cfg(windows)]
 mod anr_fg;
 #[cfg(windows)]
+mod bench;
+#[cfg(windows)]
+pub mod klbf_bench;
+#[cfg(windows)]
+mod pixels;
+#[cfg(windows)]
 mod lightprobe;
 #[cfg(windows)]
 mod texlate;

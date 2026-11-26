@@ -39,13 +39,20 @@ It started at 280 ms a frame in the same scenes three days earlier. What sets
 the frame now is the one thread that submits the title's work to the card
 (about 40 ms); the card itself needs about 36 ms and now waits about 7 ms a frame with nothing queued.
 
-### Renderer patches (off by default while they are tested)
+### Renderer patches
+
+The switches remain off by default in the runtime. `scripts\play.ps1` enables
+the five measured renderer patches below for normal launches; pass `-Safe` to
+leave them off while diagnosing a problem. ANR launches keep the other four
+renderer patches enabled and turn off only `VICTORY_PORT_CBV` on the tested AMD
+driver. The timings were measured on an RX 7900 XTX and can differ on other
+systems.
 
 | Switch | What it does |
 |---|---|
 | `VICTORY_PORT_CONSTANTS=1` | The title's 174 MB constants heap is read by the card where the title writes it: no uploads, no fills |
 | `VICTORY_PORT_DESCRIPTORS=1` | The title's descriptor-table stores are patched (byte-checked) to report the slots they write, instead of a scan of ~600,000 slots a frame |
-| `VICTORY_PORT_CBV=1` | Translated shaders read constant buffers in place as raw bytes (~22,000 fills a frame to none; -4.7 ms) |
+| `VICTORY_PORT_CBV=1` | Translated shaders read constant buffers in place as raw bytes (~22,000 fills a frame to none; -4.7 ms). Disabled by `play.ps1 -AnrFgDll` on the tested AMD driver because this port faults during pipeline creation with ANR active; explicitly override with `-More @{ VICTORY_PORT_CBV='1' }` only when testing it. |
 | `VICTORY_PORT_GUARD=1` | The write guards' lock is shared by faults and refreshes, with a claim per 64 KiB block; the submission's planning runs beside it (title threads' waits 29 ms to ~2 ms a frame; -2 ms) |
 | `VICTORY_PORT_JOURNAL=1` | The heaps' records are asked for at the title's submit, and the journal's notes are split into 64 parts with locks of their own (the submit thread's waits ~5 ms + 1 ms to ~0.3 ms; -1 to -3 ms) |
 
@@ -58,7 +65,7 @@ the frame now is the one thread that submits the title's work to the card
 | `VICTORY_FRAME_INTERVAL_MS=16.667` | Lets the title go above 30 fps (menus and videos reach 60; the game's clock stays right) |
 | `VICTORY_AMBIENT_SETTLE` | How fast light settles after walking indoors (on by default, `250,3`; `0` turns it off) |
 | `VICTORY_TEXTURE_STORE=1` | Converted textures kept between runs (about 8 ms a frame for now: off) |
-| `VICTORY_ANR_FG=1` | Experimental frame generation via user-supplied ANR `nvngx_dlssg.dll` (`VICTORY_ANR_FG_DLL=<path>`, `VICTORY_ANR_FG_SHOW=0` to measure GPU cost only) |
+| `VICTORY_ANR_FG=1` | Experimental frame generation via user-supplied ANR `nvngx_dlssg.dll` (`[paths].anr_fg_dll` in `victory.toml`, overridden by `VICTORY_ANR_FG_DLL`; `VICTORY_ANR_FG_SHOW=0` measures GPU cost only) |
 
 What is known to be wrong:
 
@@ -84,7 +91,12 @@ cargo build --locked --profile diag -p victory --features diagnostics
 scripts\play.ps1 -Exe <path of your copy's executable>
 ```
 
-`scripts\play.ps1 -Safe` leaves out the newest, faster ways; try it first when
+Normal launches enable the five measured renderer patches, request a 16.667 ms
+frame interval, and render at 1920x1080 to reduce GPU load. The lower render
+resolution trades image detail for speed. Override either setting with
+`-More @{VICTORY_OUTPUT='2560x1440'}` or
+`-More @{VICTORY_FRAME_INTERVAL_MS='33.333'}`. `scripts\play.ps1 -Safe` leaves
+the newer renderer patches and FPS-focused defaults out; try it first when
 something is wrong. `-RayTracing` turns the title's ray-traced indirect light on.
 
 On a hybrid-graphics PC, the runtime and offline pipeline checks prefer a
@@ -146,6 +158,9 @@ commits taken from elsewhere name the commit and its author.
   every view of a page (with Spexivus, joroyt and tightfall), and Joshua Odom's
   reads into title memory.
 - **Geckomacabre** and **cxy0072019-sketch**: the texture read-back.
+- **KLBF Lab Bench BM-v1** by PastiiJay, from
+  [PastiiJay/klbf-lab](https://github.com/PastiiJay/klbf-lab), with world-frame work by
+  Vladimir-Human and pixel/card window helpers from Neptune. See [docs/klbf/ADD-THE-BENCH.md](docs/klbf/ADD-THE-BENCH.md).
 - **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the same
   title behaves under another layer; no code of it is here.
 - This fork's changes were made with [Claude Code](https://claude.com/claude-code).

@@ -33,9 +33,8 @@ use crate::host::{self, Host, HostList};
 
 const NGX_SUCCESS: u32 = 1;
 const NGX_FAIL: u32 = 0xBAD0_0000;
-const NGX_VERSION_API: u32 = 0x14;
-const NGX_FEATURE_FG: u32 = 15;
-
+const NGX_VERSION_API: u32 = 0x15;
+const NGX_FEATURE_FG: u32 = 11;
 fn ngx_ok(r: u32) -> bool {
     r == NGX_SUCCESS
 }
@@ -57,6 +56,19 @@ const D_MVECS: &CStr = c"DLSSG.MVecs";
 const D_RESET: &CStr = c"DLSSG.Reset";
 const D_COUNT: &CStr = c"DLSSG.MultiFrameCount";
 const D_INDEX: &CStr = c"DLSSG.MultiFrameIndex";
+const D_FRAME_ID: &CStr = c"DLSSG.BackbufferFrameID";
+const D_NOT_RENDERING: &CStr = c"DLSSG.NotRenderingGameFrames";
+const D_EVAL_FLAGS: &CStr = c"DLSSG.EvalFlags";
+const D_UI_RECOMPOSITION: &CStr = c"DLSSG.UserInterfaceRecompositionEnabled";
+const D_MENU_DETECTION: &CStr = c"DLSSG.MenuDetectionEnabled";
+const D_COLOR_HDR: &CStr = c"DLSSG.ColorBuffersHDR";
+const D_CAMERA_MOTION: &CStr = c"DLSSG.CameraMotionIncluded";
+const D_ORTHO: &CStr = c"DLSSG.OrthoProjection";
+const D_MVEC_DILATED: &CStr = c"DLSSG.MvecDilated";
+const D_MVEC_JITTERED: &CStr = c"DLSSG.MvecJittered";
+const D_MVEC_INVALID: &CStr = c"DLSSG.MvecInvalidValue";
+const D_JITTER_X: &CStr = c"DLSSG.JitterOffsetX";
+const D_JITTER_Y: &CStr = c"DLSSG.JitterOffsetY";
 const D_MAX: &CStr = c"DLSSG.MultiFrameCountMax";
 const D_OUT_INTERP: &CStr = c"DLSSG.OutputInterpolated";
 const D_OUT_REAL: &CStr = c"DLSSG.OutputReal";
@@ -78,7 +90,13 @@ const D_ASPECT: &CStr = c"DLSSG.CameraAspectRatio";
 #[derive(Clone)]
 enum Val {
     Num(f64),
-    Ptr(*mut c_void),
+    Ptr(*mut c_void, PtrKind),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PtrKind {
+    Any,
+    D3d11,
+    D3d12,
 }
 // SAFETY: pointers stored are GPU-object raw pointers the host keeps alive.
 unsafe impl Send for Val {}
@@ -117,13 +135,16 @@ impl ParamMap {
         unsafe { &mut *self.store.get() }.insert(key, Val::Num(v));
     }
     fn set_ptr(&self, name: *const c_char, p: *mut c_void) {
+        self.set_typed_ptr(name, p, PtrKind::Any);
+    }
+    fn set_typed_ptr(&self, name: *const c_char, p: *mut c_void, kind: PtrKind) {
         if name.is_null() {
             return;
         }
         // SAFETY: NGX passes valid NUL-terminated ASCII keys.
         let key = unsafe { CStr::from_ptr(name) }.to_bytes().to_vec();
         // SAFETY: exclusive access under STATE mutex.
-        unsafe { &mut *self.store.get() }.insert(key, Val::Ptr(p));
+        unsafe { &mut *self.store.get() }.insert(key, Val::Ptr(p, kind));
     }
     fn get_num(&self, name: *const c_char) -> Option<f64> {
         if name.is_null() {
@@ -134,10 +155,23 @@ impl ParamMap {
         // SAFETY: exclusive access under STATE mutex.
         match unsafe { &*self.store.get() }.get(key)? {
             Val::Num(v) => Some(*v),
-            Val::Ptr(_) => None,
+            Val::Ptr(_, _) => None,
         }
     }
-    fn get_ptr(&self, name: *const c_char) -> Option<*mut c_void> {
+    fn get_ull_value(&self, name: *const c_char) -> Option<u64> {
+        if name.is_null() {
+            return None;
+        }
+        // The V.B20 ANR provider reads D3D12 resource entries through Get(ULL)
+        // and treats the result as the interface pointer. Preserve ordinary
+        // integer parameters, with a pointer-valued fallback for that ABI.
+        let key = unsafe { CStr::from_ptr(name) }.to_bytes();
+        match unsafe { &*self.store.get() }.get(key)? {
+            Val::Num(v) => Some(*v as u64),
+            Val::Ptr(p, _) => Some(*p as usize as u64),
+        }
+    }
+    fn get_ptr(&self, name: *const c_char, kind: PtrKind) -> Option<*mut c_void> {
         if name.is_null() {
             return None;
         }
@@ -145,7 +179,8 @@ impl ParamMap {
         let key = unsafe { CStr::from_ptr(name) }.to_bytes();
         // SAFETY: exclusive access under STATE mutex.
         match unsafe { &*self.store.get() }.get(key)? {
-            Val::Ptr(p) => Some(*p),
+            Val::Ptr(p, stored) if kind == PtrKind::Any || *stored == PtrKind::Any || *stored == kind => Some(*p),
+            Val::Ptr(_, _) => None,
             Val::Num(_) => None,
         }
     }
@@ -185,11 +220,11 @@ unsafe extern "C" fn set_int(this: *mut ParamMap, n: *const c_char, v: i32) {
 }
 unsafe extern "C" fn set_d3d11(this: *mut ParamMap, n: *const c_char, v: *mut c_void) {
     // SAFETY: `this` is our ParamMap passed to NGX.
-    unsafe { (*this).set_ptr(n, v) };
+    unsafe { (*this).set_typed_ptr(n, v, PtrKind::D3d11) };
 }
 unsafe extern "C" fn set_d3d12(this: *mut ParamMap, n: *const c_char, v: *mut c_void) {
     // SAFETY: `this` is our ParamMap passed to NGX.
-    unsafe { (*this).set_ptr(n, v) };
+    unsafe { (*this).set_typed_ptr(n, v, PtrKind::D3d12) };
 }
 unsafe extern "C" fn set_void(this: *mut ParamMap, n: *const c_char, v: *mut c_void) {
     // SAFETY: `this` is our ParamMap passed to NGX.
@@ -201,9 +236,10 @@ unsafe extern "C" fn get_ull(this: *mut ParamMap, n: *const c_char, out: *mut u6
     }
     // SAFETY: `this` is our ParamMap and `out` is writable.
     unsafe {
-        match (*this).get_num(n) {
+        let value = (*this).get_ull_value(n);
+        match value {
             Some(v) => {
-                *out = v as u64;
+                *out = v;
                 NGX_SUCCESS
             }
             None => NGX_FAIL,
@@ -216,7 +252,8 @@ unsafe extern "C" fn get_float(this: *mut ParamMap, n: *const c_char, out: *mut 
     }
     // SAFETY: `this` is our ParamMap and `out` is writable.
     unsafe {
-        match (*this).get_num(n) {
+        let value = (*this).get_num(n);
+        match value {
             Some(v) => {
                 *out = v as f32;
                 NGX_SUCCESS
@@ -231,7 +268,8 @@ unsafe extern "C" fn get_double(this: *mut ParamMap, n: *const c_char, out: *mut
     }
     // SAFETY: `this` is our ParamMap and `out` is writable.
     unsafe {
-        match (*this).get_num(n) {
+        let value = (*this).get_num(n);
+        match value {
             Some(v) => {
                 *out = v;
                 NGX_SUCCESS
@@ -246,7 +284,8 @@ unsafe extern "C" fn get_uint(this: *mut ParamMap, n: *const c_char, out: *mut u
     }
     // SAFETY: `this` is our ParamMap and `out` is writable.
     unsafe {
-        match (*this).get_num(n) {
+        let value = (*this).get_num(n);
+        match value {
             Some(v) => {
                 *out = v as u32;
                 NGX_SUCCESS
@@ -261,7 +300,8 @@ unsafe extern "C" fn get_int(this: *mut ParamMap, n: *const c_char, out: *mut i3
     }
     // SAFETY: `this` is our ParamMap and `out` is writable.
     unsafe {
-        match (*this).get_num(n) {
+        let value = (*this).get_num(n);
+        match value {
             Some(v) => {
                 *out = v as i32;
                 NGX_SUCCESS
@@ -276,11 +316,14 @@ unsafe extern "C" fn get_d3d11(
     out: *mut *mut c_void,
 ) -> u32 {
     if out.is_null() {
+        let key = if n.is_null() { "<null>".into() } else { unsafe { CStr::from_ptr(n) }.to_string_lossy().into_owned() };
+        tracing::warn!(key, "ANR FG NGX D3D11 pointer lookup has null output");
         return NGX_FAIL;
     }
     // SAFETY: `this` is our ParamMap and `out` is writable.
     unsafe {
-        match (*this).get_ptr(n) {
+        let value = (*this).get_ptr(n, PtrKind::D3d11);
+        match value {
             Some(p) => {
                 *out = p;
                 NGX_SUCCESS
@@ -299,7 +342,8 @@ unsafe extern "C" fn get_d3d12(
     }
     // SAFETY: `this` is our ParamMap and `out` is writable.
     unsafe {
-        match (*this).get_ptr(n) {
+        let value = (*this).get_ptr(n, PtrKind::D3d12);
+        match value {
             Some(p) => {
                 *out = p;
                 NGX_SUCCESS
@@ -318,7 +362,8 @@ unsafe extern "C" fn get_void_fn(
     }
     // SAFETY: `this` is our ParamMap and `out` is writable.
     unsafe {
-        match (*this).get_ptr(n) {
+        let value = (*this).get_ptr(n, PtrKind::Any);
+        match value {
             Some(p) => {
                 *out = p;
                 NGX_SUCCESS
@@ -352,15 +397,105 @@ static VTABLE: Vtable = Vtable([
     reset as *const (),
 ]);
 
+/// A parameter interface returned by NGX, or the local compatibility map for
+/// providers that do not expose NGX's parameter allocation exports.
+struct Params {
+    raw: *mut c_void,
+    _local: Option<Box<ParamMap>>,
+    destroy_fn: Option<PfnDestroy>,
+}
+// SAFETY: the NGX object is only used under the global STATE mutex.
+unsafe impl Send for Params {}
+
+impl Params {
+    fn local() -> Self {
+        let mut local = ParamMap::new();
+        let raw = (&mut *local as *mut ParamMap).cast();
+        Self { raw, _local: Some(local), destroy_fn: None }
+    }
+
+    fn sdk(raw: *mut c_void, destroy_fn: Option<PfnDestroy>) -> Self {
+        Self { raw, _local: None, destroy_fn }
+    }
+
+    fn as_raw(&self) -> *mut c_void {
+        self.raw
+    }
+
+    fn method(&self, index: usize) -> *const () {
+        // SAFETY: NGX parameter interfaces and our local map both start with
+        // a pointer to the documented 17-entry NVSDK_NGX_Parameter vtable.
+        unsafe {
+            let vtable = *(self.raw as *const *const *const ());
+            *vtable.add(index)
+        }
+    }
+
+    fn set_u(&self, key: &CStr, value: u32) {
+        let f: unsafe extern "C" fn(*mut c_void, *const c_char, u32) =
+            unsafe { std::mem::transmute(self.method(3)) };
+        // SAFETY: vtable slot 3 is Set(unsigned int).
+        unsafe { f(self.raw, key.as_ptr(), value) };
+    }
+
+    fn set_u64(&self, key: &CStr, value: u64) {
+        let f: unsafe extern "C" fn(*mut c_void, *const c_char, u64) =
+            unsafe { std::mem::transmute(self.method(0)) };
+        // SAFETY: vtable slot 0 is Set(unsigned long long).
+        unsafe { f(self.raw, key.as_ptr(), value) };
+    }
+
+    fn set_f(&self, key: &CStr, value: f32) {
+        let f: unsafe extern "C" fn(*mut c_void, *const c_char, f32) =
+            unsafe { std::mem::transmute(self.method(1)) };
+        // SAFETY: vtable slot 1 is Set(float).
+        unsafe { f(self.raw, key.as_ptr(), value) };
+    }
+
+    fn set_ptr(&self, key: &CStr, value: *mut c_void) {
+        let f: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void) =
+            unsafe { std::mem::transmute(self.method(7)) };
+        // SAFETY: vtable slot 7 is Set(void*).
+        unsafe { f(self.raw, key.as_ptr(), value) };
+    }
+
+    fn set_res(&self, key: &CStr, value: &ID3D12Resource) {
+        let f: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void) =
+            unsafe { std::mem::transmute(self.method(6)) };
+        // SAFETY: vtable slot 6 is Set(ID3D12Resource*).
+        unsafe { f(self.raw, key.as_ptr(), value.as_raw()) };
+    }
+
+    fn get_u(&self, key: &CStr) -> Option<u32> {
+        let f: unsafe extern "C" fn(*mut c_void, *const c_char, *mut u32) -> u32 =
+            unsafe { std::mem::transmute(self.method(11)) };
+        let mut value = 0;
+        // SAFETY: vtable slot 11 is Get(unsigned int).
+        (unsafe { f(self.raw, key.as_ptr(), &mut value) } == NGX_SUCCESS).then_some(value)
+    }
+}
+
+impl Drop for Params {
+    fn drop(&mut self) {
+        if let Some(destroy) = self.destroy_fn.take() {
+            if !self.raw.is_null() {
+                // SAFETY: this pointer was returned by an NGX allocating API.
+                let _ = unsafe { destroy(self.raw) };
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // DLL function-pointer types (all __cdecl / standard x64).
 // ---------------------------------------------------------------------------
 
 type PfnInit = unsafe extern "C" fn(u64, *const u16, *mut c_void, u32, *const c_void) -> u32;
-type PfnPopulate = unsafe extern "C" fn(*mut ParamMap) -> u32;
-type PfnCreate = unsafe extern "C" fn(*mut c_void, u32, *mut ParamMap, *mut *mut c_void) -> u32;
-type PfnEvaluate =
-    unsafe extern "C" fn(*mut c_void, *const c_void, *mut ParamMap, *const c_void) -> u32;
+type PfnPopulate = unsafe extern "C" fn(*mut c_void) -> u32;
+type PfnGetParams = unsafe extern "C" fn(*mut *mut c_void) -> u32;
+type PfnDestroy = unsafe extern "C" fn(*mut c_void) -> u32;
+type PfnCreate = unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut *mut c_void) -> u32;
+type PfnEvaluate = unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void, *const c_void) -> u32;
 type PfnRelease = unsafe extern "C" fn(*mut c_void) -> u32;
 
 // ---------------------------------------------------------------------------
@@ -371,7 +506,7 @@ struct AnrFg {
     _module: windows_sys::Win32::Foundation::HMODULE,
     evaluate_fn: PfnEvaluate,
     release_fn: PfnRelease,
-    params: Box<ParamMap>,
+    params: Params,
     handle: *mut c_void,
     out_interp: ID3D12Resource,
     out_real: ID3D12Resource,
@@ -428,6 +563,12 @@ fn dll_path() -> Option<String> {
     std::env::var("VICTORY_ANR_FG_DLL")
         .ok()
         .filter(|p| !p.is_empty())
+        .or_else(|| {
+            victory_core::Config::load()
+                .ok()?
+                .anr_fg_dll
+                .map(|path| path.to_string_lossy().into_owned())
+        })
 }
 
 /// The number of swap chain buffers (3 when ANR FG may run, 2 otherwise).
@@ -508,17 +649,22 @@ fn load_and_init(host: &Host, w: u32, h: u32, format: DXGI_FORMAT) -> Result<Anr
         p.map(|f| f as *const ())
             .ok_or_else(|| format!("{path} has no export {}", name.to_string_lossy()))
     };
+    let get_optional_sym = |name: &CStr| -> Option<*const ()> {
+        // SAFETY: valid module handle and NUL-terminated symbol name.
+        unsafe {
+            windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                module,
+                name.as_ptr().cast(),
+            )
+        }
+        .map(|f| f as *const ())
+    };
 
     // SAFETY: signatures match NGX D3D12 exports.
     let init_fn: PfnInit = unsafe { std::mem::transmute(get_sym(c"NVSDK_NGX_D3D12_Init_Ext")?) };
     // SAFETY: optional export; signature matches NGX D3D12 export.
-    let populate: Option<PfnPopulate> = unsafe {
-        windows_sys::Win32::System::LibraryLoader::GetProcAddress(
-            module,
-            c"NVSDK_NGX_D3D12_PopulateParameters_Impl".as_ptr().cast(),
-        )
-        .map(|p| std::mem::transmute(p))
-    };
+    let populate: Option<PfnPopulate> = get_optional_sym(c"NVSDK_NGX_D3D12_PopulateParameters_Impl")
+        .map(|p| unsafe { std::mem::transmute(p) });
     // SAFETY: signatures match NGX D3D12 exports.
     let create_fn: PfnCreate =
         unsafe { std::mem::transmute(get_sym(c"NVSDK_NGX_D3D12_CreateFeature")?) };
@@ -551,10 +697,56 @@ fn load_and_init(host: &Host, w: u32, h: u32, format: DXGI_FORMAT) -> Result<Anr
         return Err(format!("ANR FG Init_Ext failed: 0x{r:08x}"));
     }
 
-    let mut params = ParamMap::new();
+    let destroy: Option<PfnDestroy> = get_optional_sym(c"NVSDK_NGX_D3D12_DestroyParameters")
+        .map(|p| unsafe { std::mem::transmute(p) });
+    let mut params = None;
+    if let Some(get) = get_optional_sym(c"NVSDK_NGX_D3D12_GetCapabilityParameters") {
+        let get: PfnGetParams = unsafe { std::mem::transmute(get) };
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: NGX has been initialized and `raw` is writable.
+        let r = unsafe { get(&mut raw) };
+        if ngx_ok(r) && !raw.is_null() {
+            params = Some(Params::sdk(raw, destroy));
+            tracing::info!("ANR FG: using NGX capability parameter interface");
+        } else {
+            tracing::warn!(result = format_args!("0x{r:08x}"), "ANR FG: GetCapabilityParameters failed");
+        }
+    }
+    if params.is_none() {
+        if let Some(allocate) = get_optional_sym(c"NVSDK_NGX_D3D12_AllocateParameters") {
+            let allocate: PfnGetParams = unsafe { std::mem::transmute(allocate) };
+            let mut raw = std::ptr::null_mut();
+            // SAFETY: NGX has been initialized and `raw` is writable.
+            let r = unsafe { allocate(&mut raw) };
+            if ngx_ok(r) && !raw.is_null() {
+                params = Some(Params::sdk(raw, destroy));
+                tracing::info!("ANR FG: using NGX allocated parameter interface");
+            } else {
+                tracing::warn!(result = format_args!("0x{r:08x}"), "ANR FG: AllocateParameters failed");
+            }
+        }
+    }
+    if params.is_none() {
+        if let Some(get) = get_optional_sym(c"NVSDK_NGX_D3D12_GetParameters") {
+            let get: PfnGetParams = unsafe { std::mem::transmute(get) };
+            let mut raw = std::ptr::null_mut();
+            // SAFETY: NGX has been initialized and `raw` is writable.
+            let r = unsafe { get(&mut raw) };
+            if ngx_ok(r) && !raw.is_null() {
+                params = Some(Params::sdk(raw, None));
+                tracing::info!("ANR FG: using NGX managed parameter interface");
+            } else {
+                tracing::warn!(result = format_args!("0x{r:08x}"), "ANR FG: GetParameters failed");
+            }
+        }
+    }
+    let params = params.unwrap_or_else(|| {
+        tracing::warn!("ANR FG: parameter factory unavailable; using local compatibility map");
+        Params::local()
+    });
     if let Some(pop) = populate {
-        // SAFETY: valid ParamMap pointer.
-        let _ = unsafe { pop(&mut *params) };
+        // SAFETY: valid NVSDK_NGX_Parameter interface.
+        let _ = unsafe { pop(params.as_raw()) };
     }
     let max_count = params.get_u(D_MAX).unwrap_or(0);
     tracing::info!(max_count, "ANR FG: populated parameters");
@@ -584,7 +776,7 @@ fn load_and_init(host: &Host, w: u32, h: u32, format: DXGI_FORMAT) -> Result<Anr
         h,
         DXGI_FORMAT_R32_FLOAT,
         D3D12_RESOURCE_FLAG_NONE,
-        D3D12_RESOURCE_STATE_COMMON,
+        D3D12_RESOURCE_STATE_COPY_DEST,
     )
     .map_err(|e| format!("fallback depth: {e}"))?;
     let motion = committed_texture(
@@ -593,7 +785,7 @@ fn load_and_init(host: &Host, w: u32, h: u32, format: DXGI_FORMAT) -> Result<Anr
         h,
         DXGI_FORMAT_R16G16_FLOAT,
         D3D12_RESOURCE_FLAG_NONE,
-        D3D12_RESOURCE_STATE_COMMON,
+        D3D12_RESOURCE_STATE_COPY_DEST,
     )
     .map_err(|e| format!("fallback motion: {e}"))?;
 
@@ -615,7 +807,7 @@ fn load_and_init(host: &Host, w: u32, h: u32, format: DXGI_FORMAT) -> Result<Anr
         create_fn(
             list.list.as_raw(),
             NGX_FEATURE_FG,
-            &mut *params,
+            params.as_raw(),
             &mut handle,
         )
     };
@@ -677,7 +869,7 @@ impl AnrFg {
         let w = self.width;
         let h = self.height;
         {
-            let p = &mut *self.params;
+            let p = &self.params;
             p.set_u(P_WIDTH, w);
             p.set_u(P_HEIGHT, h);
             p.set_u(D_WIDTH, w);
@@ -686,12 +878,25 @@ impl AnrFg {
             p.set_u(D_RESET, u32::from(is_reset));
             p.set_u(D_COUNT, 1);
             p.set_u(D_INDEX, 1);
+            p.set_u64(D_FRAME_ID, frame);
+            p.set_u(D_NOT_RENDERING, 0);
+            p.set_u(D_EVAL_FLAGS, 0);
+            p.set_u(D_UI_RECOMPOSITION, 0);
+            p.set_u(D_MENU_DETECTION, 0);
+            p.set_u(D_COLOR_HDR, 0);
+            p.set_u(D_CAMERA_MOTION, 1);
+            p.set_u(D_ORTHO, 0);
+            p.set_u(D_MVEC_DILATED, 0);
+            p.set_u(D_MVEC_JITTERED, 0);
+            p.set_f(D_MVEC_INVALID, f32::MAX);
+            p.set_f(D_JITTER_X, 0.0);
+            p.set_f(D_JITTER_Y, 0.0);
 
             p.set_f(D_NEAR, 0.1);
             p.set_f(D_FAR, 1000.0);
             p.set_f(D_FOV, 1.0);
             p.set_f(D_ASPECT, w as f32 / h as f32);
-            p.set_u(D_DEPINV, 1);
+            p.set_u(D_DEPINV, 0);
             p.set_f(D_MVSCALEX, w as f32);
             p.set_f(D_MVSCALEY, h as f32);
 
@@ -700,7 +905,7 @@ impl AnrFg {
             p.set_res(D_MVECS, &self.motion);
             p.set_res(D_OUT_INTERP, &self.out_interp);
             p.set_res(D_OUT_REAL, &self.out_real);
-            p.set_ptr(D_HUDLESS.as_ptr(), std::ptr::null_mut());
+            p.set_ptr(D_HUDLESS, std::ptr::null_mut());
         }
 
         let Some(slot) = self.acquire_list(host) else {
@@ -738,7 +943,7 @@ impl AnrFg {
             (self.evaluate_fn)(
                 list.list.as_raw(),
                 self.handle,
-                &mut *self.params,
+                self.params.as_raw(),
                 std::ptr::null(),
             )
         };

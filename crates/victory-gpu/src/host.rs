@@ -9459,6 +9459,9 @@ impl Meter {
         let text = format!(" | VIctory {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
+        if crate::klbf_bench::holds_title() {
+            return;
+        }
         // Setting the text waits for the window's thread (a title thread,
         // which may not pump for a while), so a thread of ours does it and
         // presenting never waits; it takes the newest text when free.
@@ -9811,9 +9814,11 @@ impl Host {
             showing.end();
             if !presented { return None; }
             #[cfg(feature = "diagnostics")]
-            return Some(probe.is_some_and(|b| crate::capture::black(&b)));
+        let black = probe.is_some_and(|b| crate::capture::black(&b));
             #[cfg(not(feature = "diagnostics"))]
-            Some(false)
+        let black = false;
+        crate::bench::on_present(crate::draw::drawn(), black);
+        Some(black)
         }
     }
 
@@ -9847,6 +9852,7 @@ impl Host {
             let swap_chain = factory
                 .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?
                 .cast::<IDXGISwapChain3>()?;
+            crate::klbf_bench::start(hwnd, self.adapter.clone());
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
